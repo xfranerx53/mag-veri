@@ -4,6 +4,10 @@ on:
   schedule:
     - cron: "0 1 1,15 * *"   # ayın 1'i ve 15'i, 04:00 (Türkiye saati) — tüm dünya
   workflow_dispatch:          # Actions sekmesinden "Run workflow" ile elle çalıştırma
+    inputs:
+      kismi:
+        description: "1 = bir bölge düşse bile kalanları yayınla (varsayılan: eksik veriyle yayın yapılmaz, eski veri kalır)"
+        default: "0"
   push:
     branches: [main]
     paths: ["bolgeler.json", "sektorler.json", "build.py", ".github/workflows/veri.yml"]
@@ -59,7 +63,8 @@ jobs:
 
   yayinla:
     needs: bolge
-    if: ${{ !cancelled() }}
+    # Tüm bölgeler başarılıysa yayınla. Biri düştüyse eski tam veri yerinde kalsın (elle çalıştırmada kismi=1 ile zorlanabilir).
+    if: ${{ !cancelled() && (needs.bolge.result == 'success' || github.event.inputs.kismi == '1') }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     environment:
@@ -98,3 +103,18 @@ jobs:
           git add son_guncelleme.txt
           git commit -m "Veri güncellendi $(date -u +%F)" || exit 0
           git push
+
+  uyari:
+    needs: [bolge, yayinla]
+    if: ${{ always() && !cancelled() && (needs.bolge.result == 'failure' || needs.yayinla.result == 'failure') }}
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Hata bildirimi (GitHub e-postası gelir)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh issue create --repo "$GITHUB_REPOSITORY" \
+            --title "Veri derlemesi başarısız — $(date -u +%F)" \
+            --body "Bölge sonucu: ${{ needs.bolge.result }}, yayın: ${{ needs.yayinla.result }}. Eski veri yerinde duruyor. Ayrıntı: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID — Düzelince Actions → Veri guncelle → Run workflow."
