@@ -99,7 +99,7 @@ def merkez(geom):
 
 
 def indir(url, hedef):
-    for deneme in range(5):
+    for deneme in range(8):
         try:
             log("indiriliyor:", url)
             req = urllib.request.Request(url, headers={"User-Agent": "mag-veri-derleyici/2.0 (github.com/xfranerx53)"})
@@ -109,7 +109,7 @@ def indir(url, hedef):
             return
         except Exception as e:
             log("indirme hatası:", e)
-            time.sleep(60 * (deneme + 1))
+            time.sleep(min(60 * (deneme + 1), 300))
     raise SystemExit("İndirilemedi: " + url)
 
 
@@ -123,10 +123,20 @@ def geojsonseq_uret(kod, url):
     if test:
         return test
     os.makedirs(TMP, exist_ok=True)
-    pbf, poi, gj = (os.path.join(TMP, f"{kod}{s}") for s in (".osm.pbf", "-poi.osm.pbf", ".geojsonseq"))
-    indir(url, pbf)
-    calistir("osmium", "tags-filter", pbf, *FILTRE, "-o", poi, "--overwrite")
-    os.remove(pbf)
+    urls = url if isinstance(url, list) else [url]
+    poi, gj = (os.path.join(TMP, f"{kod}{s}") for s in ("-poi.osm.pbf", ".geojsonseq"))
+    parcalar = []
+    for n, u in enumerate(urls):
+        pbf = os.path.join(TMP, f"{kod}-{n}.osm.pbf")
+        p = os.path.join(TMP, f"{kod}-{n}-poi.osm.pbf") if len(urls) > 1 else poi
+        indir(u, pbf)
+        calistir("osmium", "tags-filter", pbf, *FILTRE, "-o", p, "--overwrite")
+        os.remove(pbf)
+        parcalar.append(p)
+    if len(parcalar) > 1:
+        calistir("osmium", "merge", *parcalar, "-o", poi, "--overwrite")
+        for p in parcalar:
+            os.remove(p)
     calistir("osmium", "export", poi, "-f", "geojsonseq", "-a", "type,id",
              "--geometry-types=point,polygon", "-x", "print_record_separator=false",
              "-o", gj, "--overwrite")
@@ -155,7 +165,7 @@ def bolge_isle(kod):
     KUR = kurallar()
     b = next(x for x in json.load(open(os.path.join(KOK, "bolgeler.json"), encoding="utf-8")) if x["kod"] == kod)
     log("==", b["ad"], "==")
-    gj = geojsonseq_uret(kod, b["url"])
+    gj = geojsonseq_uret(kod, b.get("urls") or b["url"])
 
     # 1. geçiş: yer adları
     yerler = []
