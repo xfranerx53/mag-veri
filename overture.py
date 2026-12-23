@@ -107,6 +107,8 @@ ADKURAL = [  # ilk uyan kazanır
     ("kuruyemis", R(r"kuru ?yemis|\bcerez|leblebi")),
     ("sarkuteri", R(r"sarkuteri|\bpeynir|sut urun|mandira\b|\bsutcu(luk)?\b(?! imam)|delikates|zeytinci|yoresel|koy urun")),
     ("aktar", R(r"\baktar(i|lar|iye)?\b|baharat|\battar\b|bitkisel urun|\bbal (evi|dunyasi|urun)")),
+    ("hirdavat", R(r"hirdavat|nalbur|rulman|yapi malzeme|civata")),
+    ("spor", R(r"balikcilik malzeme|\bolta\b|av malzeme|\bmarine?\b|\btekne\b|\byat\b")),
     ("balik", R(r"balik (pazari|market|hali|satis|evi)|balikci(lik)?\b|su urunleri|balikhane")),
     ("kasap", R(r"\bkasap(lar|cilik)?\b|\bkasabi\b|\bet (market|pazar|urun|galeri|evi|dunyasi|mamul|ve tavuk)|et balik kurumu|\bpilic|tavukcu\b|tavuk (market|pazar|evi)|sakatat")),
     ("pazar", R(r"\b(pazartesi|sali|carsamba|persembe|cuma|cumartesi|semt|halk) pazari\b|\bpazar yeri\b|\bsebze (ve meyve )?hali\b|toptanci hali")),
@@ -220,6 +222,7 @@ def ad_temiz(ad, marka):
     ad = re.sub(r"[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F\u200d]", "", ad or "")
     ad = re.sub(r"\s*\(?\+?9?0?\s?5\d{2}[\s\d]{7,12}\)?", " ", ad)      # ada yazılmış telefon
     ad = re.sub(r"\s+", " ", ad).strip(" -–|•*.,")
+    ad = " ".join(w[:1] + w[1:].replace("I", "ı").replace("İ", "i").lower() if re.search(r"[a-zçğıöşü][ÇĞİIÖŞÜ]|^(?=.*[ÇĞİÖŞÜ])[A-ZÇĞİÖŞÜ]{2,}[a-zçğıöşü]{2,}", w) else w for w in ad.split(" "))  # "KuruyemİŞ" → "Kuruyemiş"
     if marka and duz(marka) not in duz(ad):
         ad = re.sub(r"\s+(İstanbul|Tekirdağ)$", "", ad)
         ad = f"{marka} {ad}"                                          # "Merkez Silivri" → "A101 Merkez Silivri"
@@ -294,7 +297,7 @@ def daha_iyi(a, b):
 def tekille(rows):
     """Aynı ad + 300 m ya da aynı telefon + 500 m + benzer ad = tek kayıt. (0,005° karelerle aranır: zincirlerde yavaşlamasın)"""
     rows.sort(key=lambda r: (-(bool(r[4]) + bool(r[9]) + bool(r[5])), -r[11]))
-    ad_iz, tel_iz, cik = collections.defaultdict(list), collections.defaultdict(list), []
+    ad_iz, tel_iz, ayni, cik = collections.defaultdict(list), collections.defaultdict(list), {}, []   # ayni: (ad, adres) ve (ad, telefon) → 5 km içinde tek kayıt
     for r in rows:
         k = anahtar(r[0])
         a, b = math.floor(r[2] * 200), math.floor(r[3] * 200)
@@ -310,9 +313,14 @@ def tekille(rows):
                         break
                 if es:
                     break
+        ek = [q for q in ((k, "a" + duz(r[6])) if len(r[6]) > 9 else None, (k, r[4]) if r[4] else None) if q and len(k) > 5]
+        if not es:
+            es = next((ayni[q] for q in ek if q in ayni and mesafe_km(ayni[q][2], ayni[q][3], r[2], r[3]) < 5), None)
         if es:
             daha_iyi(es, r)
             continue
+        for q in ek:
+            ayni.setdefault(q, r)
         cik.append(r)
         ad_iz[(k, a, b)].append(r)
         if r[4]:
@@ -343,7 +351,21 @@ def cevir(kayitlar):
              "v" + re.sub(r"[^0-9a-f]", "", x["id"].lower())[:11], eposta(x["emails"]), sosyal(x["socials"], x["websites"]), round(100 * (x["guven"] or 0))]
         ham.append((r, a.get("locality"), il or ""))
     ilceler(ham)
-    rows = [r for r, _, _ in ham]
+    # adresi başka ilçeyle biten kayıt (yanlış yere konmuş) alınmaz: "… No:3 Küçükçekmece" ama konumu Silivri
+    ad_ilce = collections.Counter(tuple(r[7].split(" / ")) for r, _, _ in ham if " / " in r[7])
+    bilinen = collections.defaultdict(set)
+    for (ic, i), n in ad_ilce.items():
+        k = re.sub(r"[^a-z]", "", duz(ic))
+        if n >= 30 and len(k) > 4 and k != "merkez":
+            bilinen[i].add(k)
+    rows = []
+    for r, _, _ in ham:
+        ic, _, i = r[7].partition(" / ")
+        son = re.sub(r"[^a-z]", "", re.sub(r"\b(tr|turkiye|turkey|istanbul|" + re.escape(duz(i) or "istanbul") + r")\b|\d+", " ", duz(r[6])).strip().split(" ")[-1]) if r[6] and i else ""
+        if son and son in bilinen[i] and son != re.sub(r"[^a-z]", "", duz(ic)) and not re.search(r"(cad|cd|sok|sk|yolu|bulvari|blv|mah)\w*$", duz(r[6]).strip()):
+            say["yanlış yerde"] += 1
+            continue
+        rows.append(r)
     once = len(rows)
     rows = tekille(rows)
     say["alınan"], say["mükerrer"] = len(rows), once - len(rows)
