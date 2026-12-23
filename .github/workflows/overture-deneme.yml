@@ -12,3 +12,8 @@ jobs:
       - uses: actions/checkout@v4
       - run: pip install -q duckdb
       - run: python3 deneme/overture_bak.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cikti
+          path: cikti
+          retention-days: 3
