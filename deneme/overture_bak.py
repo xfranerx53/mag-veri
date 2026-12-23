@@ -9,7 +9,7 @@ q = lambda s: con.execute(s).fetchall()
 LAT, LON = 41.07016, 28.28495
 con.execute(f"""CREATE TABLE t AS SELECT id, names.primary AS ad, basic_category AS bk, taxonomy.primary AS kat, taxonomy.hierarchy AS hiy, taxonomy.alternates AS alt,
  confidence AS guven, operating_status AS durum, phones, emails, websites, socials, addresses[1] AS adr, brand.names.primary AS marka,
- list_distinct(list_transform(sources, x -> x.dataset)) AS kaynak, list_max(list_transform(sources, x -> x.update_time)) AS gunc,
+ list_distinct([x.dataset for x in sources]) AS kaynak, list_max([x.update_time for x in sources]) AS gunc,
  (bbox.ymin+bbox.ymax)/2 AS lat, (bbox.xmin+bbox.xmax)/2 AS lon
  FROM read_parquet('{P}', hive_partitioning=1)
  WHERE bbox.xmin BETWEEN 25.6 AND 44.9 AND bbox.ymin BETWEEN 35.7 AND 42.2 AND addresses[1].country='TR'""")
