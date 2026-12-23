@@ -2,15 +2,18 @@ name: Veri guncelle
 
 on:
   schedule:
-    - cron: "0 1 1,15 * *"   # ayın 1'i ve 15'i, 04:00 (Türkiye saati) — tüm dünya
+    - cron: "0 1 1,15 * *"   # ayın 1'i ve 15'i, 04:00 (Türkiye saati) — hepsi
   workflow_dispatch:          # Actions sekmesinden "Run workflow" ile elle çalıştırma
     inputs:
+      bolge:
+        description: "Yalnız bunları yeniden derle (ör. ov-tr  ya da  europe,ov-tr). Boş = hepsi"
+        default: ""
       kismi:
-        description: "1 = bir bölge düşse bile kalanları yayınla (varsayılan: eksik veriyle yayın yapılmaz, eski veri kalır)"
+        description: "1 = hiç derlenmemiş bölge olsa bile yayınla"
         default: "0"
-  push:
+  push:                       # kod değişince: yalnız Türkiye ek verisi + saklanmamış bölgeler (dakikalar sürer)
     branches: [main]
-    paths: ["bolgeler.json", "sektorler.json", "build.py", ".github/workflows/veri.yml"]
+    paths: ["bolgeler.json", "sektorler.json", "build.py", "overture.py", ".github/workflows/veri.yml"]
 
 permissions:
   contents: write
@@ -21,7 +24,12 @@ concurrency:
   group: veri
   cancel-in-progress: false
 
+env:
+  GH_TOKEN: ${{ github.token }}
+
 jobs:
+  # Derlenmiş her bölge parçası "parcalar" adlı sürümün (Releases) eklerinde saklanır. Bir bölge indirilemezse
+  # son sağlam parçası kullanılır; bu yüzden tek bölge düşünce artık yayın durmaz.
   liste:
     runs-on: ubuntu-latest
     outputs:
@@ -29,7 +37,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - id: l
-        run: echo "b=$(python3 build.py liste)" >> "$GITHUB_OUTPUT"
+        env:
+          BOLGE: ${{ github.event.inputs.bolge }}
+          OLAY: ${{ github.event_name }}
+        run: |
+          gh release view parcalar >/dev/null 2>&1 || gh release create parcalar --prerelease --title "Bölge parçaları (otomatik)" --notes "Derleme görevinin ara dosyaları. Elle silmeyin: bir bölge indirilemediğinde buradaki son sağlam parça kullanılır."
+          export SAKLANAN="$(gh release view parcalar --json assets --jq '.assets[].name' | tr '\n' ' ')"
+          echo "Saklanan: $SAKLANAN"
+          B="$(python3 build.py liste)"; echo "Derlenecek: $B"; echo "b=$B" >> "$GITHUB_OUTPUT"
 
   bolge:
     needs: liste
@@ -43,8 +58,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Araçları kur
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq osmium-tool
+        run: |
+          if [ "${{ matrix.bolge }}" = "ov-tr" ]; then pip install -q duckdb
+          else sudo apt-get update -qq && sudo apt-get install -y -qq osmium-tool; fi
       - name: Disk yer aç
+        if: matrix.bolge != 'ov-tr'
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
           df -h / /mnt || true
@@ -53,38 +71,39 @@ jobs:
           sudo mkdir -p "$D" && sudo chown "$USER" "$D"
           echo "TMPDIR_VERI=$D" >> "$GITHUB_ENV"; echo "Geçici klasör: $D"
       - name: Bölgeyi indir ve işle
-        run: python3 build.py bolge ${{ matrix.bolge }}
-      - uses: actions/upload-artifact@v4
-        with:
-          name: parca-${{ matrix.bolge }}
-          path: parca/${{ matrix.bolge }}
-          retention-days: 2
-          compression-level: 0
+        run: |
+          if [ "${{ matrix.bolge }}" = "ov-tr" ]; then python3 overture.py; else python3 build.py bolge "${{ matrix.bolge }}"; fi
+      - name: Parçayı sakla
+        run: |
+          tar -C parca -cf "parca-${{ matrix.bolge }}.tar" "${{ matrix.bolge }}"
+          for i in 1 2 3 4; do gh release upload parcalar "parca-${{ matrix.bolge }}.tar" --clobber && exit 0; sleep $((i*20)); done; exit 1
 
   yayinla:
-    needs: bolge
-    # Tüm bölgeler başarılıysa yayınla. Biri düştüyse eski tam veri yerinde kalsın (elle çalıştırmada kismi=1 ile zorlanabilir).
-    if: ${{ !cancelled() && (needs.bolge.result == 'success' || github.event.inputs.kismi == '1') }}
+    needs: [liste, bolge]
+    if: ${{ !cancelled() && needs.liste.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     environment:
       name: github-pages
       url: ${{ steps.yayin.outputs.page_url }}
+    outputs:
+      eski: ${{ steps.b.outputs.eski }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: parca-*
-          path: indir
-      - name: Parçaları yerleştir
+      - name: Saklanan parçaları al
         run: |
-          mkdir -p parca
-          for d in indir/parca-*; do mv "$d" "parca/${d#indir/parca-}"; done
-          ls parca
+          mkdir -p indir parca
+          for i in 1 2 3; do gh release download parcalar --pattern 'parca-*.tar' --dir indir --clobber && break; sleep 30; done
+          for f in indir/parca-*.tar; do tar -C parca -xf "$f"; done
+          ls -la indir; ls parca
       - name: Birleştir
+        id: b
         env:
           TMPDIR_VERI: /mnt/veri
-        run: sudo mkdir -p /mnt/veri && sudo chown "$USER" /mnt/veri && python3 build.py birlestir
+          KISMI: ${{ github.event.inputs.kismi }}
+        run: |
+          sudo mkdir -p /mnt/veri && sudo chown "$USER" /mnt/veri && python3 build.py birlestir
+          if [ -f eski.txt ]; then echo "eski=$(tr '\n' ' ' < eski.txt)" >> "$GITHUB_OUTPUT"; fi
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
@@ -102,19 +121,18 @@ jobs:
           git config user.email "veri-bot@users.noreply.github.com"
           git add son_guncelleme.txt
           git commit -m "Veri güncellendi $(date -u +%F)" || exit 0
-          git push
+          git pull --rebase && git push
 
   uyari:
     needs: [bolge, yayinla]
-    if: ${{ always() && !cancelled() && (needs.bolge.result == 'failure' || needs.yayinla.result == 'failure') }}
+    # Yalnız gerçekten ilgilenmek gerekiyorsa haber ver: yayın yapılamadıysa ya da bir bölge 45 gündür yenilenemiyorsa.
+    if: ${{ always() && !cancelled() && (needs.yayinla.result == 'failure' || needs.yayinla.outputs.eski != '') }}
     runs-on: ubuntu-latest
     permissions:
       issues: write
     steps:
       - name: Hata bildirimi (GitHub e-postası gelir)
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           gh issue create --repo "$GITHUB_REPOSITORY" \
-            --title "Veri derlemesi başarısız — $(date -u +%F)" \
-            --body "Bölge sonucu: ${{ needs.bolge.result }}, yayın: ${{ needs.yayinla.result }}. Eski veri yerinde duruyor. Ayrıntı: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID — Düzelince Actions → Veri guncelle → Run workflow."
+            --title "Veri derlemesi ilgi istiyor — $(date -u +%F)" \
+            --body "Yayın: ${{ needs.yayinla.result }}. 45 günden eski bölge: ${{ needs.yayinla.outputs.eski }}. Eski veri yerinde duruyor. Ayrıntı: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"

@@ -12,14 +12,20 @@
 Yayın düzeni (site/data/):
   dunya.json                    özet (tarih, adet, bölgeler)
   w/i/<BI>_<BJ>.json            blok dizini: hangi karede kaç işletme var
-  w/t/<s>/<i>_<j>.json.gz       işletmeler [ad, sektör, enlem, boylam, tel, web, adres, ilçe/il, osm_id, e-posta]
-                                (kare boyu s x 0,1 derece; yoğun yerlerde küçük, boş yerlerde büyük kare)
+  w/t/<s>/<i>_<j>.json.gz       işletmeler [ad, sektör, enlem, boylam, tel, web, adres, ilçe/il, kimlik, e-posta, sosyal, güven]
+                                (kare boyu s x 0,1 derece; yoğun yerlerde küçük, boş yerlerde büyük kare;
+                                 sosyal ve güven yalnız Türkiye ek verisinden gelen kayıtlarda vardır)
   w/y/<i>_<j>.json.gz           0,8 derecelik karelerde yer adları [ad, tür, enlem, boylam, bağlı olduğu yer]
   w/s/<hex>.json.gz             yer adı arama dizini (adın ilk 2 harfine göre)
 
-Veri: © OpenStreetMap katkıda bulunanlar, ODbL lisansı.
+Türkiye için `overture.py` ayrıca Overture Maps'ten telefonlu esnaf verisi üretir (parca/ov-tr); birleştirmede aynı
+işletmeler eşlenir, OpenStreetMap kaydının eksik telefonu/e-postası tamamlanır, olmayanlar eklenir.
+
+Veri: © OpenStreetMap katkıda bulunanlar (ODbL) • © Overture Maps Foundation (CDLA-Permissive-2.0).
 """
 import datetime, gzip, json, math, os, re, shutil, subprocess, sys, time, unicodedata, urllib.request
+
+import overture as ov
 
 KOK = os.path.dirname(os.path.abspath(__file__))
 SITE = os.path.join(KOK, "site")
@@ -99,17 +105,35 @@ def merkez(geom):
 
 
 def indir(url, hedef):
+    """Dosyayı indirir. Sunucu çok yavaşsa (Geofabrik bazen 0,6 MB/sn veriyor → 8 GB için 4 saat) bağlantıyı bırakıp yeniden dener."""
+    EN_AZ = 2.5e6                      # bayt/sn; son denemelerde aranmaz
     for deneme in range(8):
         try:
             log("indiriliyor:", url)
-            req = urllib.request.Request(url, headers={"User-Agent": "mag-veri-derleyici/2.0 (github.com/xfranerx53)"})
+            req = urllib.request.Request(url, headers={"User-Agent": "mag-veri-derleyici/2.1 (github.com/xfranerx53)"})
             with urllib.request.urlopen(req, timeout=300) as r, open(hedef, "wb") as f:
-                shutil.copyfileobj(r, f, 1 << 22)
+                bas = son = time.time()
+                n = 0
+                while True:
+                    b = r.read(1 << 22)
+                    if not b:
+                        break
+                    f.write(b)
+                    n += len(b)
+                    t = time.time()
+                    if deneme < 5 and t - bas > 90 and n / (t - bas) < EN_AZ:
+                        raise TimeoutError(f"çok yavaş ({n / (t - bas) / 1e6:.1f} MB/sn)")
+                    if t - son > 600:
+                        son = t
+                        log(f"  {n / 1e9:.1f} GB, {n / (t - bas) / 1e6:.1f} MB/sn")
+                boy = int(r.headers.get("Content-Length") or 0)
+                if boy and n != boy:
+                    raise OSError(f"yarım indi ({n}/{boy})")
             log("indirildi:", round(os.path.getsize(hedef) / 1e9, 2), "GB")
             return
         except Exception as e:
             log("indirme hatası:", e)
-            time.sleep(min(60 * (deneme + 1), 300))
+            time.sleep(15 if isinstance(e, TimeoutError) else min(60 * (deneme + 1), 300))
     raise SystemExit("İndirilemedi: " + url)
 
 
@@ -281,6 +305,54 @@ def kare_bol(s, i, j, recs, cikti):
         kare_bol(h, ii, jj, l, cikti)
 
 
+def ek_katman(isletme):
+    """Bir bloktaki OpenStreetMap kayıtlarıyla Overture ('v…') kayıtlarını birleştirir."""
+    osm = [r for r in isletme if r[8][:1] != "v"]
+    ek = [r for r in isletme if r[8][:1] == "v"]
+    if not ek:
+        return isletme
+    iz = {}
+    for r in osm:
+        iz.setdefault((math.floor(r[2] * 500), math.floor(r[3] * 500)), []).append(r)
+    kelime = {}
+
+    def kel(ad):
+        if ad not in kelime:
+            kelime[ad] = (ov.anahtar(ad), set(w for w in re.split(r"[^a-z0-9]+", ov.duz(ad)) if len(w) > 1) - ov.GENEL)
+        return kelime[ad]
+
+    eslesen = 0
+    for v in ek:
+        ka, kt = kel(v[0])
+        a, b = math.floor(v[2] * 500), math.floor(v[3] * 500)
+        en, ep = None, 0
+        for i in (a - 1, a, a + 1):
+            for j in (b - 1, b, b + 1):
+                for o in iz.get((i, j), ()):
+                    oa, ot = kel(o[0])
+                    ort = len(kt & ot)
+                    p = 3 if oa == ka else 2 if min(len(oa), len(ka)) >= 6 and (oa in ka or ka in oa) else ort / max(1, len(kt | ot))
+                    if p < .6:
+                        continue
+                    d = ov.mesafe_km(o[2], o[3], v[2], v[3])
+                    if d < .25 and p - d > ep:
+                        en, ep = o, p - d
+        if not en:
+            osm.append(v)
+            continue
+        eslesen += 1
+        while len(en) < 12:
+            en.append("" if len(en) < 11 else 0)
+        for i in (4, 5, 6, 7, 9, 10):
+            if not en[i] and v[i]:
+                en[i] = v[i]
+        en[11] = max(en[11] or 0, v[11])
+        if en[1] in ("ozel", "ofis", "atolye") and v[1]:
+            en[1] = v[1]
+    log(f"  ek veri: {len(ek):,} kayıt, {eslesen:,} tanesi OpenStreetMap'te vardı (eksikleri tamamlandı), {len(ek) - eslesen:,} yeni")
+    return osm
+
+
 def birlestir():
     parcalar = sorted(d for d in os.listdir(PARCA) if os.path.isdir(os.path.join(PARCA, d))) if os.path.isdir(PARCA) else []
     ozet = []
@@ -291,6 +363,9 @@ def birlestir():
             log("UYARI: yarım kalmış bölge atlandı:", d)
     if not ozet:
         raise SystemExit("Hiç bölge verisi yok, yayın yapılmadı (eski veri yerinde kalır).")
+    yok = [b["ad"] for b in json.load(open(os.path.join(KOK, "bolgeler.json"), encoding="utf-8")) if b["kod"] not in {o["kod"] for o in ozet}]
+    if yok and os.environ.get("KISMI") != "1":
+        raise SystemExit("Eksik bölge var, yayın yapılmadı (eski veri yerinde kalır): " + ", ".join(yok))
     shutil.rmtree(DATA, ignore_errors=True)
     W = os.path.join(DATA, "w")
     os.makedirs(os.path.join(W, "i"))
@@ -326,6 +401,7 @@ def birlestir():
                         if k not in ygor:
                             ygor.add(k)
                             yerler.append(r)
+        isletme = ek_katman(isletme)
         # işletme kareleri (yoğun yerde küçük kare)
         kok = {}
         for r in isletme:
@@ -365,11 +441,16 @@ def birlestir():
 
     tarih = min(o["tarih"] for o in ozet)
     dunya = {"surum": 2, "tarih": tarih, "adet": toplam, "yer": toplam_yer, "blok": BLOK, "yerKare": YER_KARE,
-             "bolgeler": [{k: o[k] for k in ("kod", "ad", "adet", "tarih")} for o in ozet]}
+             "bolgeler": [{k: o[k] for k in ("kod", "ad", "adet", "tarih", "tel") if k in o} for o in ozet]}
     with open(os.path.join(DATA, "dunya.json"), "w", encoding="utf-8") as f:
         json.dump(dunya, f, ensure_ascii=False, indent=1)
     shutil.copy(os.path.join(KOK, "sektorler.json"), os.path.join(DATA, "sektorler.json"))  # program sektör kurallarını buradan okur
     eksik = [b["ad"] for b in json.load(open(os.path.join(KOK, "bolgeler.json"), encoding="utf-8")) if b["kod"] not in {o["kod"] for o in ozet}]
+    eski = [f"{o['ad']} ({o['tarih']})" for o in ozet if (datetime.date.today() - datetime.date.fromisoformat(o["tarih"])).days > 45]
+    if eski:
+        log("UYARI: 45 günden eski parça:", ", ".join(eski))
+        with open(os.path.join(KOK, "eski.txt"), "w", encoding="utf-8") as f:
+            f.write("\n".join(eski))
     sat = "".join(f"<tr><td>{o['ad']}</td><td>{o['adet']:,}</td><td>{o['tarih']}</td></tr>" for o in ozet)
     with open(os.path.join(SITE, "index.html"), "w", encoding="utf-8") as f:
         f.write(f"""<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -377,7 +458,8 @@ def birlestir():
 <h2>MAG Pazar Analiz — dünya veri deposu</h2><p>Toplam <b>{toplam:,}</b> işletme, {toplam_yer:,} yer adı. Veri tarihi {tarih}.</p>
 <table><tr><th>Bölge</th><th>İşletme</th><th>Veri tarihi</th></tr>{sat}</table>
 {"<p style='color:#b42318'>Bu çalıştırmada derlenemeyen bölge: " + ", ".join(eksik) + "</p>" if eksik else ""}
-<p style="color:#666">Veri: © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap katkıda bulunanlar</a>, ODbL lisansı.</p>""")
+<p style="color:#666">Veri: © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap katkıda bulunanlar</a>, ODbL lisansı •
+Türkiye ek verisi: © <a href="https://overturemaps.org">Overture Maps Foundation</a> (Meta, Microsoft, Foursquare, AllThePlaces), CDLA-Permissive-2.0.</p>""")
     boyut = sum(os.path.getsize(os.path.join(d, x)) for d, _, fs in os.walk(SITE) for x in fs)
     log(f"TOPLAM: {toplam:,} işletme, {toplam_yer:,} yer, {dosya:,} dosya, {round(boyut / 1e6, 1)} MB (GitHub Pages sınırı 1000 MB)")
     if eksik:
@@ -386,12 +468,27 @@ def birlestir():
         log("UYARI: 1 GB sınırına yaklaşıldı.")
 
 
+def liste():
+    """Bu çalıştırmada derlenecek parçalar. Bitmiş parçalar 'parcalar' sürümünde saklanır, yeniden derlenmez.
+      BOLGE="ov-tr" ya da "europe,ov-tr"  → yalnız onlar (elle çalıştırma)
+      OLAY=push                            → ov-tr + saklanmamış olanlar (kod değişince 4 saat beklenmez)
+      diğer (ayda 2 kez zamanlı, elle boş) → hepsi"""
+    hepsi = [b["kod"] for b in json.load(open(os.path.join(KOK, "bolgeler.json"), encoding="utf-8"))] + [ov.KOD]
+    sec = [x.strip() for x in os.environ.get("BOLGE", "").split(",") if x.strip()]
+    var = set(os.environ.get("SAKLANAN", "").split())
+    if sec:
+        return [k for k in hepsi if k in sec or f"parca-{k}.tar" not in var]
+    if os.environ.get("OLAY") == "push":
+        return [k for k in hepsi if k == ov.KOD or f"parca-{k}.tar" not in var]
+    return hepsi
+
+
 if __name__ == "__main__":
     if len(sys.argv) >= 3 and sys.argv[1] == "bolge":
         bolge_isle(sys.argv[2])
     elif len(sys.argv) >= 2 and sys.argv[1] == "birlestir":
         birlestir()
     elif len(sys.argv) >= 2 and sys.argv[1] == "liste":
-        print(json.dumps([b["kod"] for b in json.load(open(os.path.join(KOK, "bolgeler.json"), encoding="utf-8"))]))
+        print(json.dumps(liste()))
     else:
         print(__doc__)
