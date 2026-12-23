@@ -1,0 +1,23 @@
+{
+ "surum": 2,
+ "tarih": "2026-12-16",
+ "adet": 54491,
+ "yer": 2718,
+ "blok": 48,
+ "yerKare": 8,
+ "bolgeler": [
+  {
+   "kod": "osm",
+   "ad": "Avrupa (Türkiye dahil)",
+   "adet": 15506,
+   "tarih": "2026-12-16"
+  },
+  {
+   "kod": "ov-tr",
+   "ad": "Türkiye ek veri (Overture)",
+   "adet": 41584,
+   "tarih": "2026-12-23",
+   "tel": 28618
+  }
+ ]
+}
