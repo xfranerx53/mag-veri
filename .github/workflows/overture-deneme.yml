@@ -1,0 +1,14 @@
+name: Overture deneme
+on:
+  push:
+    branches: [overture-deneme]
+permissions:
+  contents: read
+jobs:
+  bak:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install -q duckdb
+      - run: python3 deneme/overture_bak.py
