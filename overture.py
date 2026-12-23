@@ -122,7 +122,7 @@ ADKURAL = [  # ilk uyan kazanır
     ("market", R(r"super ?market|hiper ?market|\bgross?\b|\bbakkal|\bbim\b|\ba ?101\b|\bsok( market| mini)?\b|migros|carrefour|\bmarket(i|ler|leri|cilik)?\b|mini ?market|\bgida\b|kooperatif market|tarim kredi .*market")),
     ("tarim", R(r"tarim kredi|zirai|\byem(ci| bayi)|tohum|gubre")),
 ]
-MARKET_DEGIL = R(r"pet ?market|yapi ?market|oto ?market|elektro|telefon|cep ?market|kozmetik|parfum|\bspor\b|mobil|perde|\bhali\b|zuccaciye|giyim|tekstil|butik|kirtasiye|oyuncak|hirdavat|nalbur|teknik|bilgisayar|ayakkabi|marketing|dijital|digital|reklam|\byapi\b|zirai|boya|avize|beyaz esya|akvaryum|cicek|bebe")
+MARKET_DEGIL = R(r"pet ?market|yapi ?market|oto ?market|elektro|telefon|cep ?market|kozmetik|parfum|\bspor\b|mobil|perde|\bhali\b|zuccaciye|giyim|tekstil|butik|kirtasiye|oyuncak|hirdavat|nalbur|teknik|bilgisayar|ayakkabi|marketing|dijital|digital|reklam|\byapi\b|zirai|boya|avize|beyaz esya|akvaryum|cicek|bebe|jeep|off ?road|4x4|\blastik|\boto\b|motor|yedek parca|medikal|medical|\bhobi\b|\bahsap\b|\bav\b|kamera|camera|plastik|elektrik|\bpet\b|petrol|\btarim(?! kredi)|gubre|\byem\b|\bfide|\bsera\b|bahce malzeme|insaat|makin|solar|enerji|tup\b|ticaret merkezi|\bavm\b")
 YEMEK_AD = R(r"restoran|restaurant|restorant|lokanta|steak|sofra|izgara|mangal|\bcafe|\bkafe|kahve|kahvalti|ocakbasi|meyhane|bistro|coffee|lounge|\bbar\b|pub\b")
 SON_AD = [
     ("restoran", R(r"restoran|restaurant|restorant|lokanta|ocakbasi|sofrasi|izgara")), ("kafe", R(r"\bcafe\b|\bkafe\b|coffee|kahve|kiraathane|cay (evi|bahce)")),
@@ -155,6 +155,8 @@ def sektor(kat, hiy, ad):
         if k in YEMEK and ada not in YEMEK and YEMEK_AD.search(n):
             return k                      # "Balıkçı Nevzat Restoran", "Fırın Cafe" → yeme-içme yeri
         return ada if k in ESNEK else k   # giyim/elektronik… gibi kesin kategoriler adın önünde
+    if k == "market" and MARKET_DEGIL.search(n):
+        k = None                          # "Offroad Jeep Market", "Tarım Market": gıda marketi değil
     if k:
         return k
     for s, rx in SON_AD:
