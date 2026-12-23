@@ -11,11 +11,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: pip install -q duckdb
-      - run: python3 deneme/overture_bak.py
+      - run: python3 overture.py && du -sh parca/ov-tr && ls parca/ov-tr | head -30 && cat parca/ov-tr/_ozet.json
+      - run: python3 deneme/dene.py
       - name: Çıktıyı ayrı dala koy
         run: |
-          gzip -9 cikti/*.json
-          mkdir /tmp/d && cp cikti/* /tmp/d/ && cd /tmp/d
+          mkdir /tmp/d && cp -r site/data /tmp/d/ && cd /tmp/d
           git init -q -b overture-cikti && git config user.name "veri-bot" && git config user.email "veri-bot@users.noreply.github.com"
           git add -A && git commit -qm "deneme çıktısı"
           git push -q -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" overture-cikti
