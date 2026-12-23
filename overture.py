@@ -109,14 +109,16 @@ ADKURAL = [  # ilk uyan kazanır
     ("aktar", R(r"\baktar(i|lar|iye)?\b|baharat|\battar\b|bitkisel urun|\bbal (evi|dunyasi|urun)")),
     ("balik", R(r"balik (pazari|market|hali|satis|evi)|balikci(lik)?\b|su urunleri|balikhane")),
     ("kasap", R(r"\bkasap(lar|cilik)?\b|\bkasabi\b|\bet (market|pazar|urun|galeri|evi|dunyasi|mamul|ve tavuk)|et balik kurumu|\bpilic|tavukcu\b|tavuk (market|pazar|evi)|sakatat")),
+    ("pazar", R(r"\b(pazartesi|sali|carsamba|persembe|cuma|cumartesi|semt|halk) pazari\b|\bpazar yeri\b|\bsebze (ve meyve )?hali\b|toptanci hali")),
     ("manav", R(r"\bmanav(i|lar)?\b|sebze|meyve")),
-    ("firin", R(r"\bfirin(i|cilik|ci|lar)?\b|\bekmek|unlu ma|\bsimit")),
+    ("firin", R(r"\bfirin(i|cilik|ci|lar)?\b|\bekmek|unlu ma|\bsimit|\byufka")),
     ("pastane", R(r"pastane|patisserie|\bpasta (evi|&|ve)|\btatli(ci|lari|cilik|si)?\b|baklava|borek|kurabiye|waffle|cikolata|\blokum|sekerleme|kunefe|\bhelva")),
     ("dondurma", R(r"dondurma")),
     ("toptan", R(r"toptan|gida (paz|dag|san|tic|ltd)\w*|\bdagitim\b|cash ?(&|and|ve)? ?carry")),
     ("icecek", R(r"\bsu (bayi\w*|istasyon\w*|satis|dagitim)|damacana|mesrubat|\bicecek")),
     ("bufe", R(r"\bbufe(si)?\b|\btekel\b|\btutun")),
-    ("market", R(r"super ?market|hiper ?market|\bgross?\b|\bbakkal|\bbim\b|\ba ?101\b|\bsok( market| mini)?\b|migros|carrefour|\bmarket(i|ler|leri|cilik)?\b|mini ?market|\bgida\b|kooperatif market|tarim kredi")),
+    ("market", R(r"super ?market|hiper ?market|\bgross?\b|\bbakkal|\bbim\b|\ba ?101\b|\bsok( market| mini)?\b|migros|carrefour|\bmarket(i|ler|leri|cilik)?\b|mini ?market|\bgida\b|kooperatif market|tarim kredi .*market")),
+    ("tarim", R(r"tarim kredi|zirai|\byem(ci| bayi)|tohum|gubre")),
 ]
 MARKET_DEGIL = R(r"pet ?market|yapi ?market|oto ?market|elektro|telefon|cep ?market|kozmetik|parfum|\bspor\b|mobil|perde|\bhali\b|zuccaciye|giyim|tekstil|butik|kirtasiye|oyuncak|hirdavat|nalbur|teknik|bilgisayar|ayakkabi|marketing|dijital|digital|reklam|\byapi\b|zirai|boya|avize|beyaz esya|akvaryum|cicek|bebe")
 YEMEK_AD = R(r"restoran|restaurant|restorant|lokanta|steak|sofra|izgara|mangal|\bcafe|\bkafe|kahve|kahvalti|ocakbasi|meyhane|bistro|coffee|lounge|\bbar\b|pub\b")
@@ -290,26 +292,31 @@ def daha_iyi(a, b):
 
 
 def tekille(rows):
-    """Aynı ad + 300 m ya da aynı telefon + 500 m + benzer ad = tek kayıt."""
+    """Aynı ad + 300 m ya da aynı telefon + 500 m + benzer ad = tek kayıt. (0,005° karelerle aranır: zincirlerde yavaşlamasın)"""
     rows.sort(key=lambda r: (-(bool(r[4]) + bool(r[9]) + bool(r[5])), -r[11]))
     ad_iz, tel_iz, cik = collections.defaultdict(list), collections.defaultdict(list), []
     for r in rows:
         k = anahtar(r[0])
-        es = next((o for o in ad_iz[k] if mesafe_km(o[2], o[3], r[2], r[3]) < .3), None)
+        a, b = math.floor(r[2] * 200), math.floor(r[3] * 200)
+        komsu = [(i, j) for i in (a - 1, a, a + 1) for j in (b - 1, b, b + 1)]
+        es = next((o for i, j in komsu for o in ad_iz.get((k, i, j), ()) if mesafe_km(o[2], o[3], r[2], r[3]) < .3), None)
         if not es and r[4]:
             t = set(re.split(r"[^a-z0-9]+", duz(r[0]))) - GENEL
-            for o in tel_iz[r[4]]:
-                u = set(re.split(r"[^a-z0-9]+", duz(o[0]))) - GENEL
-                if mesafe_km(o[2], o[3], r[2], r[3]) < .5 and len(t & u) >= max(1, min(len(t), len(u)) * .5):
-                    es = o
+            for i, j in komsu:
+                for o in tel_iz.get((r[4], i, j), ()):
+                    u = set(re.split(r"[^a-z0-9]+", duz(o[0]))) - GENEL
+                    if len(t & u) >= max(1, min(len(t), len(u)) * .5) and mesafe_km(o[2], o[3], r[2], r[3]) < .5:
+                        es = o
+                        break
+                if es:
                     break
         if es:
             daha_iyi(es, r)
             continue
         cik.append(r)
-        ad_iz[k].append(r)
+        ad_iz[(k, a, b)].append(r)
         if r[4]:
-            tel_iz[r[4]].append(r)
+            tel_iz[(r[4], a, b)].append(r)
     return cik
 
 
